@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 let state=null,csrf='',busy=false,checking=false,probeController=null,authGeneration=0;
 async function api(path,options={}){
  const method=options.method||'GET',generation=authGeneration;
- const response=await fetch('/api'+path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json',...(method!=='GET'?{'X-CSRF-Token':csrf}:{})},...(options.body!==undefined?{body:JSON.stringify(options.body)}:{}),...(options.signal?{signal:options.signal}:{})});
+ const response=await fetch('/api'+path,{method,cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json',...(method!=='GET'?{'X-CSRF-Token':csrf}:{})},...(options.body!==undefined?{body:JSON.stringify(options.body)}:{}),...(options.signal?{signal:options.signal}:{})});
  let data={};try{data=await response.json()}catch{}
  if(!response.ok){if(response.status===401&&path!=='/login'&&generation===authGeneration)showLogin();const error=new Error(data.error||'Request failed');error.scope=data.scope;throw error}
  return data;
@@ -14,7 +14,7 @@ function notice(message,error=false){$('notice').textContent=message;$('notice')
 setInterval(()=>{if(noticeExpiresAt&&Date.now()>=noticeExpiresAt)notice('')},250);
 async function load(){
  const generation=authGeneration;
- try{const next=await api('/state');if(generation!==authGeneration)return false;state=next;csrf=state.csrf;$('login-screen').hidden=true;$('app').hidden=false;render();return true}
+ try{const next=await api('/state');if(generation!==authGeneration)return false;if(state?.connection&&next.connection&&state.connection.startedAt===next.connection.startedAt&&Date.parse(state.connection.sampledAt)>Date.parse(next.connection.sampledAt))next.connection=state.connection;state=next;csrf=state.csrf;$('login-screen').hidden=true;$('app').hidden=false;render();return true}
  catch(error){if(generation===authGeneration&&state)notice(error.message,true);return false}
 }
 function element(tag,text,className=''){const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e}
@@ -84,14 +84,14 @@ function renderConnectionMetrics(){
  $('connection-metrics').hidden=!state?.running||!metric;
  if(!state?.running||!metric){trafficSample=null;trafficRate=null;return}
  const now=Date.parse(metric.sampledAt),previous=trafficSample;
+ if(previous&&previous.startedAt===metric.startedAt&&now<Date.parse(previous.sampledAt))return;
  if(!metric.available){trafficSample=null;trafficRate=null}
  else if(!previous||previous.startedAt!==metric.startedAt||metric.downloadBytes<previous.downloadBytes||metric.uploadBytes<previous.uploadBytes){trafficSample=metric;trafficRate=null}
  else if(now>Date.parse(previous.sampledAt)){
   const seconds=(now-Date.parse(previous.sampledAt))/1000;
-  trafficRate=seconds<=30?{down:(metric.downloadBytes-previous.downloadBytes)*8/seconds/1e6,up:(metric.uploadBytes-previous.uploadBytes)*8/seconds/1e6}:null;
-  trafficSample=metric;
+  if(seconds>=0.8){trafficRate=seconds<=5?{down:(metric.downloadBytes-previous.downloadBytes)*8/seconds/1e6,up:(metric.uploadBytes-previous.uploadBytes)*8/seconds/1e6}:null;trafficSample=metric}
  }
- const rate=value=>value.toLocaleString('en-GB',{maximumFractionDigits:1,minimumFractionDigits:1})+' Mbps';
+ const rate=value=>value<1?`${(value*1000).toLocaleString('en-GB',{maximumFractionDigits:0})} Kbps`:`${value.toLocaleString('en-GB',{maximumFractionDigits:1,minimumFractionDigits:1})} Mbps`;
  $('connection-down-speed').textContent=trafficRate?rate(trafficRate.down):'—';
  $('connection-up-speed').textContent=trafficRate?rate(trafficRate.up):'—';
  if(metric.available&&(!trafficTotals||trafficTotals.since!==metric.trafficStartedAt||now-trafficTotals.at>=60000||metric.downloadBytes<trafficTotals.down||metric.uploadBytes<trafficTotals.up))trafficTotals={since:metric.trafficStartedAt,at:now,down:metric.downloadBytes,up:metric.uploadBytes};
@@ -225,5 +225,5 @@ let loadingMetrics=false;
 setInterval(async()=>{
  if(loadingMetrics||!state||document.hidden||$('app').hidden)return;
  const generation=authGeneration;loadingMetrics=true;
- try{const metric=await api('/connection');if(generation===authGeneration&&state&&metric&&state.running){state.connection=metric;renderConnectionMetrics()}}catch{}finally{loadingMetrics=false}
+ try{const metric=await api('/connection');if(generation===authGeneration&&state&&metric&&state.running&&(!state.connection||(metric.startedAt===state.connection.startedAt&&Date.parse(metric.sampledAt)>=Date.parse(state.connection.sampledAt)))){state.connection=metric;renderConnectionMetrics()}}catch{}finally{loadingMetrics=false}
 },1000);

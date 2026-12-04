@@ -36,6 +36,7 @@ func NewServer(manager *Manager, auth *Auth) http.Handler {
 	}))
 	s.mux.HandleFunc("POST /api/subscriptions/{id}/refresh", s.protected(s.refresh))
 	s.mux.HandleFunc("POST /api/probe", s.protected(s.probe))
+	s.mux.HandleFunc("POST /api/tunnel/check", s.protected(s.checkTunnel))
 	s.mux.HandleFunc("POST /api/probe/settings", s.protected(s.probeSettings))
 	s.mux.HandleFunc("POST /api/activate", s.protected(s.activate))
 	s.mux.HandleFunc("POST /api/xray/{action}", s.protected(s.control))

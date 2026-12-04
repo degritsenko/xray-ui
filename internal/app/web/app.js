@@ -8,8 +8,9 @@ async function api(path,options={}){
  if(!response.ok){if(response.status===401&&path!=='/login'&&generation===authGeneration)showLogin();const error=new Error(data.error||'Request failed');error.scope=data.scope;throw error}
  return data;
 }
-function showLogin(){authGeneration++;probeController?.abort();probeController=null;checking=false;$('app').hidden=true;$('login-screen').hidden=false;state=null;csrf='';notice('')}
+function showLogin(){authGeneration++;probeController?.abort();probeController=null;checking=false;$('app').hidden=true;$('login-screen').hidden=false;state=null;csrf='';notice('');$('tunnel-result').textContent='';$('tunnel-last-failure').hidden=true}
 let noticeExpiresAt=0;
+let tunnelServerKey='';
 function notice(message,error=false){$('notice').textContent=message;$('notice').classList.toggle('error',error);$('notice').hidden=!message;noticeExpiresAt=message&&!error?Date.now()+3000:0}
 setInterval(()=>{if(noticeExpiresAt&&Date.now()>=noticeExpiresAt)notice('')},250);
 async function load(){
@@ -107,6 +108,13 @@ function render(){
  if(!state)return;
  renderConnectionMetrics();
  const active=state.active,connected=state.running,status=$('connection-status');
+ const tunnelKey=active?`${active.subscriptionID}/${active.node.id}`:'';
+ if(tunnelKey!==tunnelServerKey){
+  tunnelServerKey=tunnelKey;
+  $('tunnel-result').textContent='';
+  $('tunnel-last-failure').textContent='';
+  $('tunnel-last-failure').hidden=true;
+ }
  status.textContent=connected?'Running':active?(active.enabled?'Not running':'Stopped'):'Not connected';
  status.className='status'+(connected?' connected':active?.enabled?' failed':'');
  $('active-name').textContent=active?.node.name||'Select a server';
@@ -122,10 +130,11 @@ function render(){
  $('active-delay').className='active-delay'+(stale(lastGood,true)?' stale':'')+(activeResult&&!activeResult.reachable?' last-known':'');
  $('source-warning').hidden=!active?.sourceChanged;
  $('core-toggle').textContent=connected?'Stop':'Start';$('core-toggle').disabled=busy||!active;$('core-restart').disabled=busy||!active||!connected;
+ $('check-tunnel').disabled=busy||!connected;
  const subscriptions=state.subscriptions,hasNodes=subscriptions.some(s=>s.nodes.length),probing=checking||state.probing,probeBusy=checking||(state.probing&&!state.probingAutomatic);
  const subCount=subscriptions.filter(s=>!s.direct).length;
  $('subscription-meta').textContent=`${subCount} ${subCount===1?'subscription':'subscriptions'} · ${subscriptions.reduce((n,s)=>n+s.nodes.length,0)} servers`;
- $('probe-servers').disabled=busy||probeBusy||!hasNodes;$('probe-servers').textContent=probing?'Checking…':'Check all';
+ $('probe-servers').disabled=busy||probeBusy||!hasNodes;$('probe-servers').textContent=probing?'Checking…':'Check all servers';
  $('server-search').hidden=!hasNodes;$('switch-hint').hidden=!hasNodes;
  $('auto-check-interval').disabled=autoCheckUpdating;
  if(!autoCheckUpdating)$('auto-check-interval').value=String(state.probeIntervalSeconds??600);
@@ -199,6 +208,30 @@ function render(){
 $('logout').addEventListener('click',async()=>{try{await api('/logout',{method:'POST',body:{}});showLogin()}catch(error){notice(error.message,true)}});
 $('core-toggle').addEventListener('click',()=>{const running=state?.running;action(()=>api(`/xray/${running?'stop':'start'}`,{method:'POST',body:{}}),running?'Xray stopped':'Xray started',running?'Stopping Xray…':'Starting Xray…')});
 $('core-restart').addEventListener('click',()=>action(()=>api('/xray/restart',{method:'POST',body:{}}),'Xray restarted','Restarting Xray…'));
+$('check-tunnel').addEventListener('click',async()=>{
+ if(busy||!state?.running)return;
+ const generation=authGeneration;
+ const result=$('tunnel-result');
+ result.textContent='Checking DNS and HTTPS…';
+ setBusy(true,'Checking the active tunnel…');
+ try{
+  const {ip}=await api('/tunnel/check',{method:'POST'});
+  if(generation===authGeneration){
+   result.textContent=`DNS and HTTPS passed · External IP: ${ip}`;
+   $('tunnel-last-failure').textContent='';
+   $('tunnel-last-failure').hidden=true;
+  }
+ }catch(error){
+  if(generation===authGeneration){
+   result.textContent=error.message;
+   const failure=$('tunnel-last-failure');
+   failure.textContent=`Last failed tunnel check · ${new Date().toLocaleString()} · ${error.message}`;
+   failure.hidden=false;
+  }
+ }finally{
+  setBusy(false);
+ }
+});
 async function checkServers(scope={}){
  if(busy||checking||(state?.probing&&!state?.probingAutomatic))return;
  const controller=new AbortController();probeController=controller;checking=true;checkScope=scope;render();notice('Checking servers through VPN…');

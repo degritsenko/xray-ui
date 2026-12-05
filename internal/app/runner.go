@@ -193,3 +193,12 @@ func (r *Runner) ConnectionStarted() time.Time {
 	}
 	return p.started
 }
+
+// PID returns the active Xray process, excluding temporary probes.
+func (r *Runner) PID() int {
+	p := r.status.Load()
+	if !running(p) || p.cmd == nil || p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
+}

@@ -35,3 +35,24 @@ func connectionMetrics(started, trafficStarted time.Time) *ConnectionMetrics {
 	}
 	return m
 }
+
+func processRSS(pid int) *uint64 {
+	if pid <= 0 {
+		return nil
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return nil
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "VmRSS:" {
+			n, err := strconv.ParseUint(fields[1], 10, 64)
+			if err == nil {
+				n *= 1024
+				return &n
+			}
+		}
+	}
+	return nil
+}

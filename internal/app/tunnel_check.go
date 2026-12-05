@@ -16,17 +16,18 @@ func (s *Server) checkTunnel(w http.ResponseWriter, r *http.Request, _ webSessio
 		apiError(w, http.StatusConflict, "Xray is stopped")
 		return
 	}
-	address, err := tunnelExternalIP(r.Context())
+	address, dnsOK, err := tunnelExternalIP(r.Context())
 	if err != nil {
 		apiError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"ip": address})
+	writeJSON(w, http.StatusOK, map[string]any{"ip": address, "dnsOK": dnsOK})
 }
 
-func tunnelExternalIP(parent context.Context) (string, error) {
+func tunnelExternalIP(parent context.Context) (string, bool, error) {
+	dnsOK := false
 	if runtime.GOOS != "linux" {
-		return "", errors.New("tunnel diagnostics require Linux")
+		return "", dnsOK, errors.New("tunnel diagnostics require Linux")
 	}
 	const host = "api.ipify.org"
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
@@ -35,8 +36,11 @@ func tunnelExternalIP(parent context.Context) (string, error) {
 	dnsCtx, cancelDNS := context.WithTimeout(ctx, 4*time.Second)
 	addresses, err := net.DefaultResolver.LookupIP(dnsCtx, "ip4", host)
 	cancelDNS()
-	if err != nil || len(addresses) == 0 {
-		return "", errors.New("DNS lookup for the test endpoint failed")
+	dnsOK = err == nil && len(addresses) > 0
+	endpoint := "https://" + host
+	if !dnsOK {
+		endpoint = "https://1.1.1.1/cdn-cgi/trace"
+		addresses = []net.IP{net.IPv4(1, 1, 1, 1)}
 	}
 
 	dialer := net.Dialer{Control: bindDevice("tun0")}
@@ -55,22 +59,35 @@ func tunnelExternalIP(parent context.Context) (string, error) {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", errors.New("could not prepare tunnel check")
+		return "", dnsOK, errors.New("could not prepare tunnel check")
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return "", errors.New("HTTPS request through tun0 failed")
+		if !dnsOK {
+			return "", dnsOK, errors.New("HTTPS request through tun0 failed; container DNS lookup also failed")
+		}
+		return "", dnsOK, errors.New("HTTPS request through tun0 failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", errors.New("test endpoint returned an unexpected HTTP status")
+		return "", dnsOK, errors.New("test endpoint returned an unexpected HTTP status")
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 64))
-	ip := net.ParseIP(strings.TrimSpace(string(body)))
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	value := strings.TrimSpace(string(body))
+	if !dnsOK {
+		value = ""
+		for _, line := range strings.Split(string(body), "\n") {
+			if ip, ok := strings.CutPrefix(line, "ip="); ok {
+				value = strings.TrimSpace(ip)
+				break
+			}
+		}
+	}
+	ip := net.ParseIP(value)
 	if err != nil || ip == nil {
-		return "", errors.New("test endpoint did not return an IP address")
+		return "", dnsOK, errors.New("test endpoint did not return an IP address")
 	}
-	return ip.String(), nil
+	return ip.String(), dnsOK, nil
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
 	"sync"
 	"time"
 )
 
 type Manager struct {
+	startedAt            time.Time
 	op                   sync.Mutex
 	mu                   sync.RWMutex
 	state                State
@@ -36,7 +38,7 @@ func NewManager(store StateStore, state State, network Runtime, core Core, logs 
 	if logs == nil {
 		logs = NewLogBuffer(nil)
 	}
-	m := &Manager{store: store, state: cloneState(state), network: network, core: core, logs: logs, userAgent: "xray-mikrotik"}
+	m := &Manager{startedAt: time.Now().UTC(), store: store, state: cloneState(state), network: network, core: core, logs: logs, userAgent: "xray-mikrotik"}
 	_ = m.SetProbeInterval(600)
 	m.updateSecrets(state)
 	return m
@@ -227,8 +229,6 @@ func (m *Manager) Activate(ctx context.Context, subID, nodeID string) error {
 }
 func (m *Manager) Refresh(ctx context.Context, id string) error { return m.refresh(ctx, id, true) }
 func (m *Manager) refresh(ctx context.Context, id string, apply bool) error {
-	m.op.Lock()
-	defer m.op.Unlock()
 	s := m.stateCopy()
 	index, err := findSub(s, id)
 	if err != nil {
@@ -260,6 +260,22 @@ func (m *Manager) refresh(ctx context.Context, id string, apply bool) error {
 		}
 		sub.Nodes, sub.Skipped, err = ParseSubscription(body)
 	}
+	m.op.Lock()
+	defer m.op.Unlock()
+	attempt := *sub
+	s = m.stateCopy()
+	index, lookupErr := findSub(s, id)
+	if lookupErr != nil {
+		return lookupErr
+	}
+	sub = &s.Subscriptions[index]
+	if sub.URL != attempt.URL || sub.Direct || sub.AttemptedAt.After(attempt.AttemptedAt) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	sub.AttemptedAt = attempt.AttemptedAt
 	if err != nil {
 		// Restore the catalog as well as the active process on malformed/download failure.
 		old := m.stateCopy()
@@ -271,6 +287,7 @@ func (m *Manager) refresh(ctx context.Context, id string, apply bool) error {
 		m.logs.Add("Subscription refresh failed; current connection retained")
 		return &subscriptionRefreshError{cause: err}
 	}
+	sub.Nodes, sub.Skipped = attempt.Nodes, attempt.Skipped
 	sub.Usage = usage
 	sub.Title = decodeProfileTitle(title)
 	sub.UpdatedAt = time.Now().UTC()
@@ -453,6 +470,9 @@ type ActiveView struct {
 	SourceChanged  bool     `json:"sourceChanged"`
 }
 type Snapshot struct {
+	StartedAt            time.Time          `json:"startedAt"`
+	ManagerRSS           *uint64            `json:"managerRSS,omitempty"`
+	XrayRSS              *uint64            `json:"xrayRSS,omitempty"`
 	Connection           *ConnectionMetrics `json:"connection,omitempty"`
 	CoreVersion          string             `json:"coreVersion"`
 	Subscriptions        []SubscriptionView `json:"subscriptions"`
@@ -474,8 +494,13 @@ func viewNode(n Node) NodeView {
 }
 func (m *Manager) Snapshot() Snapshot {
 	s := m.stateCopy()
-	view := Snapshot{Subscriptions: []SubscriptionView{}, Running: m.core.Running(), Logs: m.logs.Entries(), Version: "ui-51"}
+	view := Snapshot{Subscriptions: []SubscriptionView{}, Running: m.core.Running(), Logs: m.logs.Entries(), Version: "ui-57"}
 	view.Connection = m.ConnectionMetrics()
+	view.StartedAt = m.startedAt
+	view.ManagerRSS = processRSS(os.Getpid())
+	if core, ok := m.core.(interface{ PID() int }); ok {
+		view.XrayRSS = processRSS(core.PID())
+	}
 	m.mu.RLock()
 	view.LastError = m.lastError
 	view.CoreVersion = m.coreVersion

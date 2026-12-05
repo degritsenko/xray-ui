@@ -71,3 +71,33 @@ footer a{color:inherit;text-decoration:none}footer a:hover{text-decoration:under
 footer .github-link{display:inline-flex;align-items:center;gap:6px;color:#adb5bd;font-size:12px;font-weight:650}footer .github-link:hover{color:#e4e8eb;text-decoration:none}
 
 footer{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px}footer #next-check{min-width:0}footer .github-link{justify-self:center}footer #version{justify-self:end}@media(max-width:700px){footer{grid-template-columns:1fr auto}footer #next-check{grid-column:1/-1}footer .github-link{justify-self:start}}
+
+/* Connection card hierarchy */
+.connection-info{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 12px;padding:14px 18px}
+.connection-info h1{grid-column:1;grid-row:1;margin:0;font-size:18px}
+.connection-info .status{grid-column:2;grid-row:1;font-size:12px}
+.connection-info .server-type{grid-column:1/-1;grid-row:2;margin:0}
+.connection-info #active-detail{grid-column:1/-1;grid-row:3;flex-basis:auto}
+.connection-info #system-info{grid-column:1/-1;grid-row:4;flex-basis:auto;margin-top:5px;color:#858b91;font-size:11px}
+.connection-info .inline-warning{grid-column:1/-1}
+.connection-actions{align-self:start;padding:14px 18px}
+.connection-stats{grid-template-columns:minmax(0,1fr) minmax(150px,205px);padding:12px 18px;gap:20px}
+@media(max-width:700px){.connection-info{padding:12px}.connection-actions{padding:12px}.connection-stats{padding:12px;grid-template-columns:minmax(0,1fr) minmax(105px,auto);gap:12px}}
+@media(max-width:400px){.connection-stats{grid-template-columns:1fr}}
+
+/* Keep connection controls beside the connection details. */
+.connection-card{grid-template-columns:minmax(0,1fr)}
+.connection-info{padding-bottom:0}
+.connection-actions{grid-column:1;justify-self:start;align-self:auto;padding:10px 18px 14px;gap:8px}
+.connection-actions button{min-height:32px;padding:5px 12px;font-size:12px}
+@media(max-width:700px){.connection-actions{padding:10px 12px 12px}}
+
+.server-settings{position:relative;font-size:12px;color:var(--muted)}
+.server-settings summary,.subscription-details summary{cursor:pointer}
+.server-settings .auto-check{position:absolute;right:0;top:calc(100% + 8px);z-index:2;background:#181c21;border:1px solid #3b4149;border-radius:4px;padding:8px;white-space:nowrap}
+.subscription-heading{align-items:flex-start;flex-wrap:wrap}
+.subscription-meta{flex-basis:100%;display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap}
+.subscription-meta .subscription-usage{padding:0}
+.subscription-details{font-size:12px;color:var(--muted)}
+.subscription-details[open]{flex-basis:100%}
+.subscription-details .usage-expiry{margin-right:10px}

@@ -16,10 +16,10 @@
  </form>
 </section>
 <div id="app" class="app" hidden>
- <header class="topbar"><a class="brand" href="/"><strong>xray-ui</strong><span id="core-version" class="brand-version"></span></a><button id="logout" class="quiet">Sign out</button></header>
+ <header class="topbar"><a class="brand" href="/"><strong>xray-ui</strong></a><button id="logout" class="quiet">Sign out</button></header>
  <main class="workspace">
   <section class="connection-card" aria-label="Current connection">
-   <div class="connection-info"><span id="connection-status" class="status">Not connected</span><h1 id="active-name">Select a server</h1><p id="active-type" class="server-type" hidden></p><p id="active-detail" class="muted">No server selected.</p><p id="source-warning" class="inline-warning" hidden>The subscription URL changed. The previous connection is still in use.</p></div>
+   <div class="connection-info"><span id="connection-status" class="status">Not connected</span><h1 id="active-name">Select a server</h1><p id="active-type" class="server-type" hidden></p><p id="system-info" class="muted"></p><p id="active-detail" class="muted">No server selected.</p><p id="source-warning" class="inline-warning" hidden>The subscription URL changed. The previous connection is still in use.</p></div>
    <div class="connection-actions"><button id="core-toggle" class="primary" disabled>Start</button><button id="core-restart" class="primary" aria-label="Restart Xray" title="Restart Xray" disabled>Restart</button></div>
    <div class="connection-stats">
     <div id="connection-metrics" class="connection-metrics" hidden>
@@ -36,7 +36,7 @@
   <div id="notice" class="notice" role="status" hidden></div>
   <div id="busy-bar" class="busy-bar" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="busy-text">Applying settings…</span></div>
   <section class="servers" aria-label="Servers">
-   <div class="servers-heading"><div class="servers-heading-copy"><h2>Servers</h2><span id="subscription-meta" class="hint"></span></div><label class="auto-check">Auto-check <select id="auto-check-interval" aria-label="Automatic server check interval"><option value="0">Off</option><option value="300">5 min</option><option value="600" selected>10 min</option><option value="1800">30 min</option></select></label></div>
+   <div class="servers-heading"><div class="servers-heading-copy"><h2>Servers</h2><span id="subscription-meta" class="hint"></span></div><details class="server-settings"><summary>Settings</summary><label class="auto-check">Server checks <select id="auto-check-interval" aria-label="Server check interval"><option value="0">Off</option><option value="300">5 min</option><option value="600" selected>10 min</option><option value="1800">30 min</option></select></label></details></div>
    <div class="server-tools"><input id="server-search" type="search" placeholder="Search servers…" aria-label="Search servers" hidden><div class="server-filters"><button id="filter-all" aria-pressed="true">All</button><button id="filter-favorites" aria-pressed="false">Favorites</button></div><select id="server-sort" aria-label="Sort servers"><option value="subscription">Subscription order</option><option value="latency">Lowest latency</option></select><button id="probe-servers" class="secondary" disabled>Check all servers</button></div>
    <div id="server-list" class="server-list"></div>
    <p id="switch-hint" class="hint switch-hint" hidden>Switching servers may interrupt active connections.</p>

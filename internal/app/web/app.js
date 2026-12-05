@@ -46,7 +46,8 @@ function formatBytes(bytes){
  while(value>=1000&&index<units.length-1){value/=1000;index++}
  return `${new Intl.NumberFormat('en-GB',{maximumFractionDigits:index?1:0}).format(value)} ${units[index]}`;
 }
-function appendSubscriptionUsage(group,sub){
+const openSubscriptionDetails=new Set();
+function appendSubscriptionUsage(group,sub,details=group){
  const usage=sub.usage;if(!usage)return;
  const valid=value=>Number.isSafeInteger(value)&&value>=0;
  const knownTraffic=valid(usage.upload)||valid(usage.download),knownTotal=valid(usage.total),knownExpiry=valid(usage.expire);
@@ -60,7 +61,7 @@ function appendSubscriptionUsage(group,sub){
  if(knownExpiry){
   let text='No expiry',className='usage-expiry';
   if(usage.expire>0){const expired=usage.expire*1000<=Date.now();text=`${expired?'Expired':'Expires'} ${new Date(usage.expire*1000).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:'UTC'})}`;if(expired)className+=' expired'}
-  const label=element('span',text,className);if(usage.expire>0)label.title=new Date(usage.expire*1000).toISOString();summary.append(label);
+  const label=element('span',text,className);if(usage.expire>0)label.title=new Date(usage.expire*1000).toISOString();details.append(label);
  }
  box.append(summary);
  if(knownTraffic&&knownTotal&&usage.total>0){
@@ -95,7 +96,7 @@ function renderConnectionMetrics(){
  const rate=value=>value<1?`${(value*1000).toLocaleString('en-GB',{maximumFractionDigits:0})} Kbps`:`${value.toLocaleString('en-GB',{maximumFractionDigits:1,minimumFractionDigits:1})} Mbps`;
  $('connection-down-speed').textContent=trafficRate?rate(trafficRate.down):'—';
  $('connection-up-speed').textContent=trafficRate?rate(trafficRate.up):'—';
- if(metric.available&&(!trafficTotals||trafficTotals.since!==metric.trafficStartedAt||now-trafficTotals.at>=60000||metric.downloadBytes<trafficTotals.down||metric.uploadBytes<trafficTotals.up))trafficTotals={since:metric.trafficStartedAt,at:now,down:metric.downloadBytes,up:metric.uploadBytes};
+ if(metric.available&&(!trafficTotals||trafficTotals.since!==metric.trafficStartedAt||now-trafficTotals.at>=10000||metric.downloadBytes<trafficTotals.down||metric.uploadBytes<trafficTotals.up))trafficTotals={since:metric.trafficStartedAt,at:now,down:metric.downloadBytes,up:metric.uploadBytes};
  $('connection-down-total').textContent=metric.available&&trafficTotals?formatBytes(trafficTotals.down):'—';
  $('connection-up-total').textContent=metric.available&&trafficTotals?formatBytes(trafficTotals.up):'—';
  const trafficSince=Date.parse(metric.trafficStartedAt);
@@ -156,11 +157,25 @@ function render(){
   const heading=element('div','','subscription-heading'),info=element('div','','subscription-info');
   const title=element('button',`${collapsed?'›':'⌄'} ${name}`,'subscription-title');title.type='button';title.setAttribute('data-focus','group:'+groupKey(sub));title.setAttribute('aria-expanded',String(!collapsed));title.addEventListener('click',()=>togglePreference('collapsed',groupKey(sub)));
   info.append(title,element('span',`${sub.nodes.length} servers`,'node-count'));
-  appendSubscriptionUsage(info,sub);
   const actions=element('div','','source-actions');
-  const refreshButton=element('button','↻','quiet');refreshButton.type='button';refreshButton.disabled=busy;refreshButton.title=`Refresh ${name} · ${updatedAt(sub)}`;refreshButton.setAttribute('aria-label',`Refresh ${name}`);refreshButton.addEventListener('click',()=>refresh(sub));
-  const check=element('button','Check','quiet');check.type='button';check.disabled=busy||probeBusy||!sub.nodes.length;check.setAttribute('aria-label',`Check ${name}`);check.addEventListener('click',()=>checkServers({subscriptionID:sub.id}));
-  if(!sub.direct)actions.append(refreshButton);actions.append(check);heading.append(info,actions);group.append(heading);
+  const refreshButton=element('button','Refresh','secondary');refreshButton.type='button';refreshButton.disabled=busy;refreshButton.title=`Refresh ${name} · ${updatedAt(sub)}`;refreshButton.setAttribute('aria-label',`Refresh ${name}`);refreshButton.addEventListener('click',()=>refresh(sub));
+  const check=element('button','Check servers','secondary');check.type='button';check.disabled=busy||probeBusy||!sub.nodes.length;check.setAttribute('aria-label',`Check ${name}`);check.addEventListener('click',()=>checkServers({subscriptionID:sub.id}));
+  if(!sub.direct){
+   const metadata=element('div','','subscription-meta');
+   const details=element('details','','subscription-details');
+   const key=groupKey(sub);
+   details.open=openSubscriptionDetails.has(key);
+   details.addEventListener('toggle',()=>{if(details.open)openSubscriptionDetails.add(key);else openSubscriptionDetails.delete(key)});
+   details.append(element('summary','Details'));
+   const seconds=sub.intervalSeconds;
+   const interval=seconds>0?`Refresh every ${seconds%3600===0?`${seconds/3600} hr`:seconds%60===0?`${seconds/60} min`:`${seconds} sec`}`:'Automatic refresh off';
+   metadata.append(element('span',updatedAt(sub),'hint'));
+   appendSubscriptionUsage(metadata,sub,details);
+   details.append(element('span',interval,'hint'));
+   metadata.append(details);
+   info.append(metadata);
+   actions.append(refreshButton);
+  }actions.append(check);heading.append(info,actions);group.append(heading);
   if(sub.error){const error=element('p',sub.error,'source-error');error.setAttribute('role','alert');group.append(error)}
   if(!collapsed){
    const list=element('div','','node-list');
@@ -201,7 +216,11 @@ function render(){
  if(!subscriptions.length)rows.append(element('p','Set SUBSCRIPTION_URL or SRV1 in the container environment and restart the container.','empty'));
  if(focusedKey){const target=Array.from(rows.querySelectorAll?.('[data-focus]')||[]).find(e=>e.getAttribute('data-focus')===focusedKey);if(target&&!target.disabled)target.focus({preventScroll:true})}
  $('logs').textContent=state.logs.map(entry=>`${new Date(entry.time).toLocaleTimeString('en-GB')}  ${entry.message}`).join('\n')||'No events yet.';
- $('core-version').textContent=state.coreVersion?'Xray '+state.coreVersion:'';
+ const uptime=elapsed(state.startedAt);
+ const memory=state.managerRSS!=null&&(!state.running||state.xrayRSS!=null)?state.managerRSS+(state.xrayRSS||0):null;
+ const info=$('system-info');
+ info.textContent=[state.coreVersion?'Xray '+state.coreVersion:'Xray',memory===null?'RAM unavailable':'RAM '+formatBytes(memory),uptime===null?'Uptime unavailable':`Uptime ${Math.floor(uptime/3600)}h ${Math.floor(uptime%3600/60)}m`].join(' · ');
+ info.title=memory===null?'':`Manager ${formatBytes(state.managerRSS)} · Xray ${state.xrayRSS==null?'stopped':formatBytes(state.xrayRSS)}`;
  $('version').textContent=`xray-ui · ${state.version}`;
  if(state.lastError&&!$('notice').textContent)notice(state.lastError,true);
 }
@@ -215,9 +234,9 @@ $('check-tunnel').addEventListener('click',async()=>{
  result.textContent='Checking DNS and HTTPS…';
  setBusy(true,'Checking the active tunnel…');
  try{
-  const {ip}=await api('/tunnel/check',{method:'POST'});
+  const {ip,dnsOK}=await api('/tunnel/check',{method:'POST'});
   if(generation===authGeneration){
-   result.textContent=`DNS and HTTPS passed · External IP: ${ip}`;
+   result.textContent=`${dnsOK?'DNS and HTTPS passed':'Tunnel OK · Container DNS lookup failed'} · External IP: ${ip}`;
    $('tunnel-last-failure').textContent='';
    $('tunnel-last-failure').hidden=true;
   }

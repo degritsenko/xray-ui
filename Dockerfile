@@ -37,11 +37,19 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o /out/xray-manager ./cmd/xray-manager
 
 FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION} AS packed
+ARG TARGETARCH
+ARG TARGETVARIANT
 RUN apk add --no-cache upx
 COPY --from=extract /out/xray /out/xray
 COPY --from=manager-build /out/xray-manager /out/xray-manager
-RUN upx --best --lzma /out/xray /out/xray-manager \
-    && upx -t /out/xray && upx -t /out/xray-manager
+RUN set -eu; \
+    if [ "$TARGETARCH/$TARGETVARIANT" = "arm/v5" ]; then \
+        echo "Skipping UPX for ARMv5"; \
+    else \
+        upx --best --lzma /out/xray /out/xray-manager; \
+        upx -t /out/xray; \
+        upx -t /out/xray-manager; \
+    fi
 
 FROM alpine:${ALPINE_VERSION} AS alpine-base
 RUN apk add --no-cache tzdata iproute2-minimal ca-certificates
@@ -51,7 +59,7 @@ FROM alpine-base AS base-arm64
 FROM alpine-base AS base-arm64v8
 FROM alpine-base AS base-armv7
 
-FROM debian:trixie-slim AS armv5-packages
+FROM --platform=linux/arm/v5 debian:trixie-slim AS armv5-packages
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata iproute2 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -81,7 +89,11 @@ COPY --from=armv5-runtime-files /runtime/ /
 FROM base-${TARGETARCH}${TARGETVARIANT} AS base
 
 FROM base AS test-tools
-RUN apk add --no-cache python3 openssl jq curl
+RUN if command -v apk >/dev/null 2>&1; then \
+        apk add --no-cache python3 openssl jq curl; \
+    else \
+        echo "Test tools are unavailable for ARMv5 runtime"; \
+    fi
 
 FROM base AS runtime
 LABEL org.opencontainers.image.title="xray-ui" \

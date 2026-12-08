@@ -66,22 +66,13 @@ func (p *XrayProber) probeOnce(ctx context.Context, n Node) (time.Duration, erro
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	target := p.URL
-	if target == "" {
-		target = "https://www.gstatic.com/generate_204"
-	}
-	if ValidateURL(target) != nil {
-		return 0, &probeFailure{message: "PROBE_URL must be an HTTPS URL"}
-	}
-	resolveCtx, cancelResolve := context.WithTimeout(ctx, probeDNSTimeout)
-	ip, err := p.Network.Resolve(resolveCtx, n.Server)
-	resolveTimeout := errors.Is(resolveCtx.Err(), context.DeadlineExceeded)
-	cancelResolve()
+	target, err := p.probeURL()
 	if err != nil {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		return 0, dnsProbeFailure(err, resolveTimeout)
+		return 0, err
+	}
+	ip, err := p.resolveProbeIP(ctx, n)
+	if err != nil {
+		return 0, err
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -93,31 +84,75 @@ func (p *XrayProber) probeOnce(ctx context.Context, n Node) (time.Duration, erro
 		listener.Close()
 		return 0, &probeFailure{message: "Invalid server configuration"}
 	}
+	done, stop, err := p.startProbe(ctx, data, func() { listener.Close() })
+	if err != nil {
+		return 0, err
+	}
+	defer stop()
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	if err := waitProbe(ctx, done, address); err != nil {
+		return 0, err
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, probeRequestTimeout)
+	defer cancel()
+	return proxyDelay(requestCtx, address, target)
+}
+
+func (p *XrayProber) probeURL() (string, error) {
+	target := p.URL
+	if target == "" {
+		target = "https://www.gstatic.com/generate_204"
+	}
+	if ValidateURL(target) != nil {
+		return "", &probeFailure{message: "PROBE_URL must be an HTTPS URL"}
+	}
+	return target, nil
+}
+
+func (p *XrayProber) resolveProbeIP(ctx context.Context, n Node) (string, error) {
+	resolveCtx, cancelResolve := context.WithTimeout(ctx, probeDNSTimeout)
+	ip, err := p.Network.Resolve(resolveCtx, n.Server)
+	resolveTimeout := errors.Is(resolveCtx.Err(), context.DeadlineExceeded)
+	cancelResolve()
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", dnsProbeFailure(err, resolveTimeout)
+	}
+	return ip, nil
+}
+
+func (p *XrayProber) startProbe(ctx context.Context, data []byte, release func()) (<-chan struct{}, func(), error) {
 	dir, err := os.MkdirTemp(p.Dir, ".probe-")
 	if err != nil {
-		listener.Close()
-		return 0, &probeFailure{message: "Could not prepare check process"}
+		release()
+		return nil, nil, &probeFailure{message: "Could not prepare check process"}
 	}
-	defer os.RemoveAll(dir)
+
 	path := filepath.Join(dir, "config.json")
 	if err = os.WriteFile(path, data, 0600); err != nil {
-		listener.Close()
-		return 0, &probeFailure{message: "Could not prepare check process"}
+		os.RemoveAll(dir)
+		release()
+		return nil, nil, &probeFailure{message: "Could not prepare check process"}
 	}
 	// Release the reserved ephemeral port immediately before launching Xray.
-	listener.Close()
+	release()
 	cmd := exec.CommandContext(ctx, p.Binary, "run", "-config", path)
 	if xrayLogLevel("PROBE_LOG_LEVEL", "none") != "none" {
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 	}
 	if err := cmd.Start(); err != nil {
-		return 0, &probeFailure{message: "Could not start check process", retryable: !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission)}
+		os.RemoveAll(dir)
+		return nil, nil, &probeFailure{message: "Could not start check process", retryable: !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission)}
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	defer func() { _ = cmd.Process.Kill(); <-done }()
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	return done, func() { _ = cmd.Process.Kill(); <-done; os.RemoveAll(dir) }, nil
+}
+
+func waitProbe(ctx context.Context, done <-chan struct{}, address string) error {
 	startupCtx, cancelStartup := context.WithTimeout(ctx, probeStartupTimeout)
 	defer cancelStartup()
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -126,19 +161,16 @@ func (p *XrayProber) probeOnce(ctx context.Context, n Node) (time.Duration, erro
 		select {
 		case <-startupCtx.Done():
 			if ctx.Err() != nil {
-				return 0, ctx.Err()
+				return ctx.Err()
 			}
-			return 0, &probeFailure{message: "Check process startup timed out", retryable: true}
+			return &probeFailure{message: "Check process startup timed out", retryable: true}
 		case <-done:
-			return 0, &probeFailure{message: "Check process exited", retryable: true}
+			return &probeFailure{message: "Check process exited", retryable: true}
 		case <-ticker.C:
-			connection, dialErr := (&net.Dialer{Timeout: 50 * time.Millisecond}).DialContext(ctx, "tcp4", address)
+			connection, dialErr := (&net.Dialer{Timeout: 50 * time.Millisecond}).DialContext(startupCtx, "tcp4", address)
 			if dialErr == nil {
 				connection.Close()
-				cancelStartup()
-				requestCtx, cancelRequest := context.WithTimeout(ctx, probeRequestTimeout)
-				defer cancelRequest()
-				return proxyDelay(requestCtx, address, target)
+				return nil
 			}
 		}
 	}

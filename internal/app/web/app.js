@@ -8,14 +8,15 @@ async function api(path,options={}){
  if(!response.ok){if(response.status===401&&path!=='/login'&&generation===authGeneration)showLogin();const error=new Error(data.error||'Request failed');error.scope=data.scope;throw error}
  return data;
 }
-function showLogin(){authGeneration++;probeController?.abort();probeController=null;checking=false;$('app').hidden=true;$('login-screen').hidden=false;state=null;csrf='';notice('');$('tunnel-result').textContent='';$('tunnel-last-failure').hidden=true}
+function showLogin(){authGeneration++;probeController?.abort();probeController=null;checking=false;$('app').hidden=true;$('login-screen').hidden=false;state=null;csrf='';tunnelPassedAt=null;notice('');$('tunnel-result').textContent='';$('tunnel-last-failure').hidden=true}
 let noticeExpiresAt=0;
-let tunnelServerKey='';
+let tunnelServerKey='', tunnelPassedAt=null;
 function notice(message,error=false){$('notice').textContent=message;$('notice').classList.toggle('error',error);$('notice').hidden=!message;noticeExpiresAt=message&&!error?Date.now()+3000:0}
 setInterval(()=>{if(noticeExpiresAt&&Date.now()>=noticeExpiresAt)notice('')},250);
+let stateRequest=0;
 async function load(){
- const generation=authGeneration;
- try{const next=await api('/state');if(generation!==authGeneration)return false;if(state?.connection&&next.connection&&state.connection.startedAt===next.connection.startedAt&&Date.parse(state.connection.sampledAt)>Date.parse(next.connection.sampledAt))next.connection=state.connection;state=next;csrf=state.csrf;$('login-screen').hidden=true;$('app').hidden=false;render();return true}
+ const generation=authGeneration,request=++stateRequest;
+ try{const next=await api('/state');if(generation!==authGeneration||request!==stateRequest)return false;if(state?.connection&&next.connection&&state.connection.startedAt===next.connection.startedAt&&Date.parse(state.connection.sampledAt)>Date.parse(next.connection.sampledAt))next.connection=state.connection;state=next;csrf=state.csrf;$('login-screen').hidden=true;$('app').hidden=false;render();return true}
  catch(error){if(generation===authGeneration&&state)notice(error.message,true);return false}
 }
 function element(tag,text,className=''){const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e}
@@ -29,7 +30,21 @@ async function action(work,message,text){
  try{await work();await load();notice(message)}catch(error){if(error.scope==='subscription')notice('');else notice(error.message,true);await load()}
  finally{setBusy(false)}
 }
-function refresh(sub){return action(()=>api(`/subscriptions/${sub.id}/refresh`,{method:'POST',body:{}}),'Subscription updated','Refreshing subscription…')}
+const refreshingSubscriptions=new Set();
+async function refresh(sub){
+ if(busy||refreshingSubscriptions.has(sub.id))return;
+ const generation=authGeneration;
+ refreshingSubscriptions.add(sub.id);render();
+ try{
+  await api(`/subscriptions/${sub.id}/refresh`,{method:'POST',body:{}});
+  if(generation===authGeneration)notice('Subscription updated');
+ }catch(error){
+  if(generation===authGeneration){if(error.scope==='subscription')notice('');else notice(error.message,true);}
+ }finally{
+  refreshingSubscriptions.delete(sub.id);
+  if(generation===authGeneration)await load();
+ }
+}
 let preferences={favorites:[],collapsed:[],filter:'all',sort:'subscription'};
 try{const saved=JSON.parse(localStorage.getItem('xray-ui-preferences')||'{}');for(const key of ['favorites','collapsed'])if(Array.isArray(saved[key]))preferences[key]=saved[key].filter(v=>typeof v==='string'&&v.length<512).slice(0,1024);if(saved.filter==='favorites')preferences.filter='favorites';if(saved.sort==='latency')preferences.sort='latency'}catch{}
 let autoCheckUpdating=false,checkScope={};
@@ -46,8 +61,7 @@ function formatBytes(bytes){
  while(value>=1000&&index<units.length-1){value/=1000;index++}
  return `${new Intl.NumberFormat('en-GB',{maximumFractionDigits:index?1:0}).format(value)} ${units[index]}`;
 }
-const openSubscriptionDetails=new Set();
-function appendSubscriptionUsage(group,sub,details=group){
+function appendSubscriptionUsage(group,sub){
  const usage=sub.usage;if(!usage)return;
  const valid=value=>Number.isSafeInteger(value)&&value>=0;
  const knownTraffic=valid(usage.upload)||valid(usage.download),knownTotal=valid(usage.total),knownExpiry=valid(usage.expire);
@@ -61,7 +75,7 @@ function appendSubscriptionUsage(group,sub,details=group){
  if(knownExpiry){
   let text='No expiry',className='usage-expiry';
   if(usage.expire>0){const expired=usage.expire*1000<=Date.now();text=`${expired?'Expired':'Expires'} ${new Date(usage.expire*1000).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:'UTC'})}`;if(expired)className+=' expired'}
-  const label=element('span',text,className);if(usage.expire>0)label.title=new Date(usage.expire*1000).toISOString();details.append(label);
+  const label=element('span',text,className);if(usage.expire>0)label.title=new Date(usage.expire*1000).toISOString();summary.append(label);
  }
  box.append(summary);
  if(knownTraffic&&knownTotal&&usage.total>0){
@@ -105,18 +119,40 @@ function renderConnectionMetrics(){
  const seconds=elapsed(metric.startedAt);
  $('connection-uptime').textContent=seconds===null?'—':`${Math.floor(seconds/3600)}h ${Math.floor(seconds/60)%60}m`;
 }
+// Reuse existing controls while updating the text and attributes of list rows.
+function syncServerList(parent, draft){
+ if(!parent.insertBefore){parent.replaceChildren(...draft.children);return}
+ const key=node=>node.nodeType===1?(node.getAttribute('data-row')||node.getAttribute('data-focus')):null;
+ const compatible=(a,b)=>a&&a.nodeType===b.nodeType&&a.nodeName===b.nodeName&&key(a)===key(b);
+ const existing=new Map(Array.from(parent.childNodes).filter(key).map(node=>[key(node),node]));
+ let cursor=parent.firstChild;
+ for(const next of Array.from(draft.childNodes)){
+  const current=key(next)?existing.get(key(next)):cursor;
+  if(!compatible(current,next)){parent.insertBefore(next,cursor);continue}
+  if(current!==cursor)parent.insertBefore(current,cursor);
+  if(current.nodeType===1){
+   for(const attr of Array.from(current.attributes))if(!next.hasAttribute(attr.name))current.removeAttribute(attr.name);
+   for(const attr of next.attributes)if(current.getAttribute(attr.name)!==attr.value)current.setAttribute(attr.name,attr.value);
+   syncServerList(current,next);
+  }else if(current.nodeValue!==next.nodeValue)current.nodeValue=next.nodeValue;
+  cursor=current.nextSibling;
+ }
+ while(cursor){const next=cursor.nextSibling;cursor.remove();cursor=next}
+}
 function render(){
  if(!state)return;
  renderConnectionMetrics();
  const active=state.active,connected=state.running,status=$('connection-status');
- const tunnelKey=active?`${active.subscriptionID}/${active.node.id}`:'';
+ const tunnelKey=active&&connected?`${active.subscriptionID}/${active.node.id}/${state.connection?.startedAt||''}`:'';
  if(tunnelKey!==tunnelServerKey){
   tunnelServerKey=tunnelKey;
+  tunnelPassedAt=null;
   $('tunnel-result').textContent='';
   $('tunnel-last-failure').textContent='';
   $('tunnel-last-failure').hidden=true;
  }
  status.textContent=connected?'Running':active?(active.enabled?'Not running':'Stopped'):'Not connected';
+ if(connected&&tunnelPassedAt)status.textContent+=` · Tunnel OK · ${age(tunnelPassedAt)}`;
  status.className='status'+(connected?' connected':active?.enabled?' failed':'');
  $('active-name').textContent=active?.node.name||'Select a server';
  const activeSource=state.subscriptions.find(s=>s.id===active?.subscriptionID);
@@ -135,7 +171,9 @@ function render(){
  const subscriptions=state.subscriptions,hasNodes=subscriptions.some(s=>s.nodes.length),probing=checking||state.probing,probeBusy=checking||(state.probing&&!state.probingAutomatic);
  const subCount=subscriptions.filter(s=>!s.direct).length;
  $('subscription-meta').textContent=`${subCount} ${subCount===1?'subscription':'subscriptions'} · ${subscriptions.reduce((n,s)=>n+s.nodes.length,0)} servers`;
- $('probe-servers').disabled=busy||probeBusy||!hasNodes;$('probe-servers').textContent=probing?'Checking…':'Check all servers';
+ $('probe-servers').disabled=busy||probeBusy||!hasNodes;$('probe-servers').textContent=checking&&state.probing&&!state.probingAutomatic&&state.probeTotal>0?`Checking ${state.probeDone} / ${state.probeTotal}`:probing?'Checking…':'Check all servers';
+ $('cancel-check').hidden=!checking;
+ $('cancel-check').disabled=!probeController||probeController.signal.aborted;
  $('server-search').hidden=!hasNodes;$('switch-hint').hidden=!hasNodes;
  $('auto-check-interval').disabled=autoCheckUpdating;
  if(!autoCheckUpdating)$('auto-check-interval').value=String(state.probeIntervalSeconds??600);
@@ -145,7 +183,7 @@ function render(){
  const remaining=Date.parse(state.nextProbeAt)-Date.now();
  $('next-check').textContent=state.probeIntervalSeconds===0?'Automatic checks off':probing?'Checking servers…':`Next check in ${Math.max(1,Math.ceil(remaining/60000))||1} min · Active server about every 60 sec`;
  const focusedKey=document.activeElement?.getAttribute?.('data-focus');
- const rows=$('server-list');rows.replaceChildren();const query=$('server-search').value.trim().toLocaleLowerCase('en');
+ const rows=element('div','');const query=$('server-search').value.trim().toLocaleLowerCase('en');
  let visible=0;
  [...subscriptions].sort((a,b)=>Number(!!b.direct)-Number(!!a.direct)).forEach((sub,index)=>{
   let nodes=sub.nodes.filter(n=>`${n.name} ${n.server}`.toLocaleLowerCase('en').includes(query)&&(preferences.filter!=='favorites'||preferences.favorites.includes(nodeKey(sub,n))));
@@ -153,26 +191,20 @@ function render(){
   if(preferences.sort==='latency')nodes=[...nodes].sort((a,b)=>(a.probe?.reachable?a.probe.milliseconds:Infinity)-(b.probe?.reachable?b.probe.milliseconds:Infinity));
   visible+=nodes.length;
   const name=sub.name||`Subscription ${index+1}`,collapsed=preferences.collapsed.includes(groupKey(sub));
-  const group=element('section','','subscription-group');group.setAttribute('aria-label',name);
+  const group=element('section','','subscription-group');group.setAttribute('aria-label',name);group.setAttribute('data-row','group/'+groupKey(sub));
   const heading=element('div','','subscription-heading'),info=element('div','','subscription-info');
   const title=element('button',`${collapsed?'›':'⌄'} ${name}`,'subscription-title');title.type='button';title.setAttribute('data-focus','group:'+groupKey(sub));title.setAttribute('aria-expanded',String(!collapsed));title.addEventListener('click',()=>togglePreference('collapsed',groupKey(sub)));
   info.append(title,element('span',`${sub.nodes.length} servers`,'node-count'));
   const actions=element('div','','source-actions');
-  const refreshButton=element('button','Refresh','secondary');refreshButton.type='button';refreshButton.disabled=busy;refreshButton.title=`Refresh ${name} · ${updatedAt(sub)}`;refreshButton.setAttribute('aria-label',`Refresh ${name}`);refreshButton.addEventListener('click',()=>refresh(sub));
-  const check=element('button','Check servers','secondary');check.type='button';check.disabled=busy||probeBusy||!sub.nodes.length;check.setAttribute('aria-label',`Check ${name}`);check.addEventListener('click',()=>checkServers({subscriptionID:sub.id}));
+  const refreshButton=element('button','Refresh','secondary');refreshButton.type='button';refreshButton.setAttribute('data-focus','refresh:'+groupKey(sub));refreshButton.disabled=busy||refreshingSubscriptions.has(sub.id);refreshButton.textContent=refreshingSubscriptions.has(sub.id)?'Refreshing…':'Refresh';refreshButton.title=`Refresh ${name} · ${updatedAt(sub)}`;refreshButton.setAttribute('aria-label',`Refresh ${name}`);refreshButton.addEventListener('click',()=>refresh(sub));
+  const check=element('button','Check servers','secondary');check.type='button';check.setAttribute('data-focus','check:'+groupKey(sub));check.disabled=busy||probeBusy||!sub.nodes.length;check.setAttribute('aria-label',`Check ${name}`);check.addEventListener('click',()=>checkServers({subscriptionID:sub.id}));
   if(!sub.direct){
    const metadata=element('div','','subscription-meta');
-   const details=element('details','','subscription-details');
-   const key=groupKey(sub);
-   details.open=openSubscriptionDetails.has(key);
-   details.addEventListener('toggle',()=>{if(details.open)openSubscriptionDetails.add(key);else openSubscriptionDetails.delete(key)});
-   details.append(element('summary','Details'));
    const seconds=sub.intervalSeconds;
    const interval=seconds>0?`Refresh every ${seconds%3600===0?`${seconds/3600} hr`:seconds%60===0?`${seconds/60} min`:`${seconds} sec`}`:'Automatic refresh off';
    metadata.append(element('span',updatedAt(sub),'hint'));
-   appendSubscriptionUsage(metadata,sub,details);
-   details.append(element('span',interval,'hint'));
-   metadata.append(details);
+   appendSubscriptionUsage(metadata,sub);
+   metadata.append(element('span',interval,'hint'));
    info.append(metadata);
    actions.append(refreshButton);
   }actions.append(check);heading.append(info,actions);group.append(heading);
@@ -182,12 +214,13 @@ function render(){
    nodes.forEach(node=>{
     const chosen=active?.subscriptionID===sub.id&&active.node.id===node.id&&!active.sourceChanged;
     const row=element('div','',`server-row${chosen?' active':''}`),info=element('div','','server-info');
+    row.setAttribute('data-row','node/'+nodeKey(sub,node));
     const favorite=preferences.favorites.includes(nodeKey(sub,node));
     const star=element('button',favorite?'★':'☆',`favorite${favorite?' selected':''}`);star.type='button';star.setAttribute('data-focus','favorite:'+nodeKey(sub,node));star.disabled=busy;star.setAttribute('aria-label',`${favorite?'Remove':'Add'} ${node.name} ${favorite?'from':'to'} favorites`);star.setAttribute('aria-pressed',String(favorite));star.addEventListener('click',()=>togglePreference('favorites',nodeKey(sub,node)));row.append(star);
     info.append(element('div',node.name,'server-name'),element('div',connectionType(node),'server-type'),element('div',`${node.server}:${node.port}`,'server-address'));row.append(info);
     const result=node.probe,pending=state.probing&&state.probingNode===sub.id+'/'+node.id||checking&&checkScope.nodeID===node.id&&checkScope.subscriptionID===sub.id;
     const delay=element('button','',`server-delay${result&&!result.reachable?' unavailable':!result?' unknown':result.milliseconds>150?' slow':''}${stale(result,chosen&&connected)?' stale':''}`);delay.type='button';delay.setAttribute('data-focus','probe:'+nodeKey(sub,node));delay.disabled=busy||probeBusy;delay.title='Check HTTPS latency through this VPN server';delay.setAttribute('aria-label',`Check ${node.name}`);
-    const detail=pending?'Checking…':result?age(result.checkedAt):'Click to check';
+    const detail=pending?'Checking…':result?age(result.checkedAt):'Not checked';
     const history=Array.isArray(result?.history)?result.history.slice(-5):[];
     const strip=element('div','','probe-history');strip.setAttribute('role','img');
     const labels=[];
@@ -200,7 +233,7 @@ function render(){
     if(result&&!result.reachable&&result.error&&result.error!=='Check failed')info.append(element('div',result.error,'server-probe-error'));
     delay.append(element('span',latencyText(result),'delay-value'),element('span',detail,'checked-age'));
     if(result&&!result.reachable&&result.lastSuccess)delay.append(element('span',`Last: ${result.lastSuccess.milliseconds} ms · ${age(result.lastSuccess.checkedAt)}`,'last-success'));
-    delay.append(strip);
+    delay.append(strip,element('span','Check','row-check-label'));
     delay.setAttribute('aria-label',`Check ${node.name}. ${latencyText(result)}. ${result?.error||''}. ${detail}`);
     delay.addEventListener('click',()=>checkServers({subscriptionID:sub.id,nodeID:node.id}));row.append(delay);
     if(chosen&&connected)row.append(element('span','● Connected','selected-badge'));
@@ -214,7 +247,9 @@ function render(){
  });
  if(!visible&&(query||preferences.filter==='favorites'))rows.append(element('p',preferences.filter==='favorites'?'No favorite servers match.':'No servers found.','empty'));
  if(!subscriptions.length)rows.append(element('p','Set SUBSCRIPTION_URL or SRV1 in the container environment and restart the container.','empty'));
- if(focusedKey){const target=Array.from(rows.querySelectorAll?.('[data-focus]')||[]).find(e=>e.getAttribute('data-focus')===focusedKey);if(target&&!target.disabled)target.focus({preventScroll:true})}
+ const serverList=$('server-list');
+ syncServerList(serverList,rows);
+ if(focusedKey&&document.activeElement?.getAttribute?.('data-focus')!==focusedKey){const target=Array.from(serverList.querySelectorAll?.('[data-focus]')||[]).find(e=>e.getAttribute('data-focus')===focusedKey);if(target&&!target.disabled)target.focus({preventScroll:true})}
  $('logs').textContent=state.logs.map(entry=>`${new Date(entry.time).toLocaleTimeString('en-GB')}  ${entry.message}`).join('\n')||'No events yet.';
  const uptime=elapsed(state.startedAt);
  const memory=state.managerRSS!=null&&(!state.running||state.xrayRSS!=null)?state.managerRSS+(state.xrayRSS||0):null;
@@ -230,18 +265,21 @@ $('core-restart').addEventListener('click',()=>action(()=>api('/xray/restart',{m
 $('check-tunnel').addEventListener('click',async()=>{
  if(busy||!state?.running)return;
  const generation=authGeneration;
+ const checkedTunnel=tunnelServerKey;
  const result=$('tunnel-result');
  result.textContent='Checking DNS and HTTPS…';
  setBusy(true,'Checking the active tunnel…');
  try{
   const {ip,dnsOK}=await api('/tunnel/check',{method:'POST'});
-  if(generation===authGeneration){
+  if(generation===authGeneration&&checkedTunnel===tunnelServerKey){
+   tunnelPassedAt=new Date().toISOString();
    result.textContent=`${dnsOK?'DNS and HTTPS passed':'Tunnel OK · Container DNS lookup failed'} · External IP: ${ip}`;
    $('tunnel-last-failure').textContent='';
    $('tunnel-last-failure').hidden=true;
   }
  }catch(error){
-  if(generation===authGeneration){
+  if(generation===authGeneration&&checkedTunnel===tunnelServerKey){
+   tunnelPassedAt=null;
    result.textContent=error.message;
    const failure=$('tunnel-last-failure');
    failure.textContent=`Last failed tunnel check · ${new Date().toLocaleString()} · ${error.message}`;
@@ -257,9 +295,10 @@ async function checkServers(scope={}){
  try{
   await api('/probe',{method:'POST',body:scope,signal:controller.signal});
   if(probeController===controller&&state){await load();if(probeController===controller&&state)notice('Server check complete')}
- }catch(error){if(error.name!=='AbortError'&&probeController===controller&&state)notice(error.message,true)}
+ }catch(error){if(probeController===controller&&state){if(error.name==='AbortError'){notice('Server check cancelled');await load()}else notice(error.message,true)}}
  finally{if(probeController===controller){probeController=null;checking=false;if(state)render()}}
 }
+$('cancel-check').addEventListener('click',()=>{probeController?.abort();$('cancel-check').disabled=true});
 $('probe-servers').addEventListener('click',()=>checkServers());
 $('server-search').addEventListener('input',render);
 $('server-sort').addEventListener('change',()=>{preferences.sort=$('server-sort').value;savePreferences();render()});

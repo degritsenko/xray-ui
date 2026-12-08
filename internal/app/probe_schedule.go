@@ -33,16 +33,40 @@ func (m *Manager) probeTargets(subID, nodeID string) ([]probeTarget, error) {
 	}
 	return targets, nil
 }
-func (m *Manager) runProbeTargets(ctx context.Context, targets []probeTarget, automatic bool) error {
+func (m *Manager) runProbeTargets(ctx context.Context, targets []probeTarget, automatic bool, batch ...bool) error {
 	m.mu.Lock()
 	m.probing = true
+	m.probeDone, m.probeTotal = 0, len(targets)
 	m.mu.Unlock()
-	defer func() { m.mu.Lock(); m.probing = false; m.probingNode = ""; m.mu.Unlock() }()
+	defer func() {
+		m.mu.Lock()
+		m.probing = false
+		m.probingNode = ""
+		m.probeDone, m.probeTotal = 0, 0
+		m.mu.Unlock()
+	}()
+	if len(batch) > 0 && batch[0] {
+		if prober, ok := m.prober.(*XrayProber); ok {
+			return prober.probeBatch(ctx, targets, func(target probeTarget, delay time.Duration, err error) {
+				m.recordProbe(ctx, target.subscriptionID, target.node, delay, err)
+				m.mu.Lock()
+				if ctx.Err() == nil {
+					m.probeDone++
+				}
+				m.mu.Unlock()
+			})
+		}
+	}
 	for _, target := range targets {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		m.checkNode(ctx, target.subscriptionID, target.node)
+		m.mu.Lock()
+		if ctx.Err() == nil {
+			m.probeDone++
+		}
+		m.mu.Unlock()
 		if automatic {
 			m.checkActiveDuringSweep(ctx, time.Now())
 		}
@@ -82,7 +106,7 @@ func (m *Manager) ProbeScope(ctx context.Context, subID, nodeID string) error {
 	if err != nil {
 		return err
 	}
-	return m.runProbeTargets(ctx, targets, false)
+	return m.runProbeTargets(ctx, targets, false, subID == "" && nodeID == "")
 }
 func (m *Manager) SetProbeInterval(seconds int64) error {
 	if seconds != 0 && seconds != 300 && seconds != 600 && seconds != 1800 {

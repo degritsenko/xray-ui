@@ -92,7 +92,8 @@ FROM base AS test-tools
 RUN if command -v apk >/dev/null 2>&1; then \
         apk add --no-cache python3 openssl jq curl; \
     else \
-        echo "Test tools are unavailable for ARMv5 runtime"; \
+        echo "The test target requires Alpine; ARMv5 runtime is supported without this test target" >&2; \
+        exit 1; \
     fi
 
 FROM base AS runtime

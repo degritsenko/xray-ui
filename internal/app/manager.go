@@ -10,28 +10,29 @@ import (
 )
 
 type Manager struct {
-	startedAt            time.Time
-	op                   sync.Mutex
-	mu                   sync.RWMutex
-	state                State
-	store                StateStore
-	network              Runtime
-	core                 Core
-	logs                 *LogBuffer
-	lastError            string
-	userAgent            string
-	prober               Prober
-	probeMu              sync.Mutex
-	probes               map[string]ProbeResult
-	probing              bool
-	intent               uint64
-	coreVersion          string
-	probeIntervalSeconds int64
-	nextProbeAt          time.Time
-	nextActiveProbeAt    time.Time
-	probingNode          string
-	autoProbeCancel      context.CancelFunc
-	startupProbeCancel   context.CancelFunc
+	probeDone, probeTotal int
+	startedAt             time.Time
+	op                    sync.Mutex
+	mu                    sync.RWMutex
+	state                 State
+	store                 StateStore
+	network               Runtime
+	core                  Core
+	logs                  *LogBuffer
+	lastError             string
+	userAgent             string
+	prober                Prober
+	probeMu               sync.Mutex
+	probes                map[string]ProbeResult
+	probing               bool
+	intent                uint64
+	coreVersion           string
+	probeIntervalSeconds  int64
+	nextProbeAt           time.Time
+	nextActiveProbeAt     time.Time
+	probingNode           string
+	autoProbeCancel       context.CancelFunc
+	startupProbeCancel    context.CancelFunc
 }
 
 func NewManager(store StateStore, state State, network Runtime, core Core, logs *LogBuffer) *Manager {
@@ -147,6 +148,13 @@ func findSub(s State, id string) (int, error) {
 	return 0, errors.New("subscription not found")
 }
 func (m *Manager) apply(ctx context.Context, s State, selection Selection, force bool) error {
+	prepared, err := m.prepareSelection(ctx, selection)
+	if err != nil {
+		return err
+	}
+	return m.applyPrepared(ctx, s, prepared, force)
+}
+func (m *Manager) prepareSelection(ctx context.Context, selection Selection) (Selection, error) {
 	ip, err := m.network.Resolve(ctx, selection.Node.Server)
 	if err != nil && ctx.Err() == nil {
 		old := m.stateCopy().Active
@@ -159,13 +167,18 @@ func (m *Manager) apply(ctx context.Context, s State, selection Selection, force
 		}
 	}
 	if err != nil {
-		return err
+		return selection, err
 	}
 	config, err := RenderConfig(selection.Node, ip, m.network.Interface())
 	if err != nil {
-		return err
+		return selection, err
 	}
 	selection.Config = config
+	return selection, nil
+}
+func (m *Manager) applyPrepared(ctx context.Context, s State, selection Selection, force bool) error {
+	config := selection.Config
+	var err error
 	s.Active = &selection
 	m.updateSecrets(s)
 	if selection.Enabled {
@@ -323,7 +336,29 @@ func (m *Manager) refresh(ctx context.Context, id string, apply bool) error {
 		sub.BootstrapName, sub.BootstrapID = "", ""
 	}
 	if candidate != nil {
-		if applyErr := m.apply(ctx, s, *candidate, false); applyErr != nil {
+		intent := m.intent
+		m.op.Unlock()
+		prepared, prepareErr := m.prepareSelection(ctx, *candidate)
+		m.op.Lock()
+		fresh := m.stateCopy()
+		freshIndex, lookupErr := findSub(fresh, id)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		current := fresh.Subscriptions[freshIndex]
+		if current.URL != sub.URL || current.Direct || current.AttemptedAt.After(sub.AttemptedAt) {
+			return nil
+		}
+		fresh.Subscriptions[freshIndex] = s.Subscriptions[index]
+		s, index = fresh, freshIndex
+		if m.intent != intent {
+			return m.save(s)
+		}
+		applyErr := prepareErr
+		if applyErr == nil {
+			applyErr = m.applyPrepared(ctx, s, prepared, false)
+		}
+		if applyErr != nil {
 			// The runner keeps the old process; persist the new catalog without replacing acceptance.
 			if bootstrapAttempt {
 				s.Subscriptions[index].BootstrapName = bootstrapName
@@ -470,6 +505,8 @@ type ActiveView struct {
 	SourceChanged  bool     `json:"sourceChanged"`
 }
 type Snapshot struct {
+	ProbeDone            int                `json:"probeDone"`
+	ProbeTotal           int                `json:"probeTotal"`
 	StartedAt            time.Time          `json:"startedAt"`
 	ManagerRSS           *uint64            `json:"managerRSS,omitempty"`
 	XrayRSS              *uint64            `json:"xrayRSS,omitempty"`
@@ -494,7 +531,7 @@ func viewNode(n Node) NodeView {
 }
 func (m *Manager) Snapshot() Snapshot {
 	s := m.stateCopy()
-	view := Snapshot{Subscriptions: []SubscriptionView{}, Running: m.core.Running(), Logs: m.logs.Entries(), Version: "ui-57"}
+	view := Snapshot{Subscriptions: []SubscriptionView{}, Running: m.core.Running(), Logs: m.logs.Entries(), Version: "ui-62"}
 	view.Connection = m.ConnectionMetrics()
 	view.StartedAt = m.startedAt
 	view.ManagerRSS = processRSS(os.Getpid())
@@ -507,6 +544,7 @@ func (m *Manager) Snapshot() Snapshot {
 	view.Probing = m.probing
 	view.ProbingAutomatic = m.probing && (m.autoProbeCancel != nil || m.startupProbeCancel != nil)
 	view.ProbingNode = m.probingNode
+	view.ProbeDone, view.ProbeTotal = m.probeDone, m.probeTotal
 	view.ProbeIntervalSeconds = m.probeIntervalSeconds
 	view.NextProbeAt = m.nextProbeAt
 	results := make(map[string]ProbeResult, len(m.probes))

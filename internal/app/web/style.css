@@ -101,3 +101,17 @@ footer{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align
 .subscription-details{font-size:12px;color:var(--muted)}
 .subscription-details[open]{flex-basis:100%}
 .subscription-details .usage-expiry{margin-right:10px}
+
+/* Connection controls and server checks */
+.connection-actions{flex-wrap:wrap;max-width:100%}
+.connection-card .tunnel-diagnostics{grid-column:1/-1;margin:0;padding:0 18px 10px}
+.connection-card .tunnel-diagnostics:has(#tunnel-result:empty):has(#tunnel-last-failure[hidden]){display:none}
+.server-settings .auto-check{position:static;margin-top:8px;white-space:normal}
+.server-settings #next-check{margin-top:5px}
+.row-check-label{color:inherit;border:1px solid #3b4149;border-radius:4px;padding:2px 6px;margin-top:4px;font-size:11px}
+footer .github-link{grid-column:2}footer #version{grid-column:3}
+@media(max-width:700px){.connection-card .tunnel-diagnostics{padding-inline:12px}footer .github-link{grid-column:1}footer #version{grid-column:2}}
+
+.subscription-meta{gap:4px 12px;align-items:center}
+.subscription-meta .usage-summary{gap:4px 12px;align-items:center}
+.subscription-meta .usage-expiry{margin-left:0}

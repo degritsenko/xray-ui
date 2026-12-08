@@ -11,6 +11,10 @@ func (m *Manager) checkNode(ctx context.Context, subID string, node Node) bool {
 	m.probingNode = subID + "/" + node.ID
 	m.mu.Unlock()
 	delay, err := m.prober.Probe(ctx, node)
+	return m.recordProbe(ctx, subID, node, delay, err)
+}
+
+func (m *Manager) recordProbe(ctx context.Context, subID string, node Node, delay time.Duration, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}

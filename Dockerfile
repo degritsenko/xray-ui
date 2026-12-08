@@ -37,19 +37,12 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o /out/xray-manager ./cmd/xray-manager
 
 FROM --platform=$BUILDPLATFORM alpine:${ALPINE_VERSION} AS packed
-ARG TARGETARCH
-ARG TARGETVARIANT
 RUN apk add --no-cache upx
 COPY --from=extract /out/xray /out/xray
 COPY --from=manager-build /out/xray-manager /out/xray-manager
-RUN set -eu; \
-    if [ "$TARGETARCH/$TARGETVARIANT" = "arm/v5" ]; then \
-        echo "Skipping UPX for ARMv5"; \
-    else \
-        upx --best --lzma /out/xray /out/xray-manager; \
-        upx -t /out/xray; \
-        upx -t /out/xray-manager; \
-    fi
+RUN upx --best --lzma /out/xray /out/xray-manager \
+    && upx -t /out/xray \
+    && upx -t /out/xray-manager
 
 FROM alpine:${ALPINE_VERSION} AS alpine-base
 RUN apk add --no-cache tzdata iproute2-minimal ca-certificates
